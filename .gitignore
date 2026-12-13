@@ -1,0 +1,10 @@
+# build output
+maxtempd
+*.o
+*.lha
+
+# editor / OS leftovers
+*~
+*.bak
+.DS_Store
+*.info
