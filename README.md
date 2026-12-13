@@ -1,0 +1,1 @@
+# morphos-mac-mini-g4-temp-sensor
