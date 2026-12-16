@@ -67,8 +67,9 @@ on this machine. The likely reasons:
   diode reading depends on the diode's ideality factor and series
   resistance. The MAX6642 assumes a typical value; if the CPU's diode
   differs, the reading is shifted by a few degrees. It is not known whether
-  Apple applied a correction for this in Mac OS X. maxtempd shows the raw
-  values without any correction.
+  Apple applied a correction for this in Mac OS X. By default maxtempd shows
+  the raw values; if you know your CPU reads high or low, `CPUOFFSET=`
+  corrects the Processor value (see Usage).
 
 These are explanations, not measurements of the board: the exact position of
 the chip and the size of any offset have not been verified. A published load
@@ -90,6 +91,10 @@ With the defaults (`INTERVAL=30 READS=4`) that is about 0.3 % average load.
 A CPU meter with a short averaging window shows it as a brief spike every
 30 seconds.
 
+With `CPUONLY` the Mainboard channel is not read at all, so a sample needs
+only half the register reads (e.g. 2 instead of 4 with the default `READS=4`,
+about 41 ms).
+
 ## Requirements
 
 - Mac mini G4 (PowerMac10,1 / 10,2) running MorphOS 3.x with `pmu.resource`
@@ -109,12 +114,14 @@ or
 ## Usage
 
     maxtempd [READER=AUTO|NATIVE|CMD] [CMD=<command>] [INTERVAL=<seconds>]
-             [READS=2|4|7] [VERBOSE]
+             [READS=2|4|7] [CPUONLY] [CPUOFFSET=<degrees>] [VERBOSE]
 
 | Option | Default | Meaning |
 |---|---|---|
 | `INTERVAL` | 30 | seconds between hardware reads (minimum 5) |
 | `READS` | 4 | registers per sample, see the table above |
+| `CPUONLY` | off | registers only the Processor (remote) sensor; the Mainboard (local) sensor is not created and its registers are not read |
+| `CPUOFFSET` | 0 | correction added to the Processor value, from -5.0 to +5.0 °C, at most two decimals, `.` or `,` as decimal mark (e.g. `CPUOFFSET=-1.5`); the Mainboard value is never changed |
 | `READER` | AUTO | `NATIVE` = pmu.resource, `CMD` = external command, `AUTO` = NATIVE, or CMD if NATIVE is unavailable and `CMD=` is given |
 | `CMD` | none | optional external reader; must print `reg00: ... [0xhhhh]` (local) and `reg01: ... [0xhhhh]` (remote), raw value / 256 = °C |
 | `VERBOSE` | off | prints each reading and how long the sample took |
@@ -123,6 +130,17 @@ or
 the daemon starts.
 
 Ctrl-C (or `Break`) stops the daemon and removes its sensors.
+
+Example, CPU sensor only, reading 2 °C lower:
+
+    Run >NIL: C:maxtempd CPUONLY CPUOFFSET=-2
+
+There is no way to measure the right offset from software. Compare with a
+known reference if you have one (e.g. the CPU value under Mac OS X on the
+same machine, or the idle value right after a cold start, when the CPU and
+board are close to room temperature). The MAX6642 itself is specified to
+±1 °C on the remote channel; a larger error comes from the diode, not the
+chip. The ±5 °C limit covers a realistic diode mismatch and stops typos.
 
 ## Install
 

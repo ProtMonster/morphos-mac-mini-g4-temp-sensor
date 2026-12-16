@@ -34,9 +34,15 @@
  *
  * Usage:
  *   maxtempd [READER=AUTO|NATIVE|CMD] [CMD=<command>] [INTERVAL=<seconds>]
- *            [READS=2|4|7] [VERBOSE]
- *   defaults: READER=AUTO  INTERVAL=30  READS=4
+ *            [READS=2|4|7] [CPUONLY] [CPUOFFSET=<degrees>] [VERBOSE]
+ *   defaults: READER=AUTO  INTERVAL=30  READS=4  CPUOFFSET=0
  *   AUTO uses NATIVE, or CMD if NATIVE is not available and CMD= is given.
+ *   CPUONLY registers only the Processor (remote) sensor; the Mainboard
+ *   (local) channel is then not read at all, which also halves the PMU
+ *   transfers per sample.
+ *   CPUOFFSET is added to the Processor (remote) value, -5.0 .. +5.0 C,
+ *   e.g. CPUOFFSET=-1.5 or CPUOFFSET=2,25. The Mainboard value is never
+ *   changed (it is the MAX6642's own die temperature).
  *   VERBOSE also prints how long each sample took.
  *   Ctrl-C quits and removes the sensors.
  *
@@ -69,9 +75,16 @@ struct Library *SensorsBase = NULL;
 
 /* Kept in the binary on purpose (the "Version" command reads it). */
 static const char version[] __attribute__((used)) =
-    "$VER: maxtempd 0.5 (13.12.2026) (c) 2026 ProtMonster";
+    "$VER: maxtempd 0.6 (16.12.2026) (c) 2026 ProtMonster";
 
 static BOOL verbose = FALSE;
+
+/* CPUONLY: no Mainboard (local) sensor, local channel never read. */
+static BOOL cpu_only = FALSE;
+
+/* CPUOFFSET: correction added to the remote (CPU) value, in degrees C. */
+#define CPU_OFFSET_MAX   5.0
+static DOUBLE cpu_offset = 0.0;
 
 /* ------------------------------------------------------------------------ */
 /* pmu.resource (MorphOS, ROM resident)                                     */
@@ -317,7 +330,7 @@ static BOOL native_init(void)
 static BOOL native_sample(DOUBLE *local, DOUBLE *remote)
 {
     UBYTE status = 0;
-    DOUBLE l, r;
+    DOUBLE l = 0.0, r;
 
     if (reads_per_sample >= 7 && !max_read(MAX_REG_STATUS, &status))
         return FALSE;
@@ -327,10 +340,12 @@ static BOOL native_sample(DOUBLE *local, DOUBLE *remote)
                    (LONG)status);
         return FALSE;
     }
-    if (!max_read_temp(MAX_REG_LOCAL, MAX_REG_LOCAL_X, &l) ||
-        !max_read_temp(MAX_REG_REMOTE, MAX_REG_REMOTE_X, &r))
+    if (!cpu_only && !max_read_temp(MAX_REG_LOCAL, MAX_REG_LOCAL_X, &l))
         return FALSE;
-    *local = l;
+    if (!max_read_temp(MAX_REG_REMOTE, MAX_REG_REMOTE_X, &r))
+        return FALSE;
+    if (!cpu_only)
+        *local = l;
     *remote = r;
     return TRUE;
 }
@@ -432,12 +447,20 @@ static BOOL parse_reg(const char *buf, const char *key, DOUBLE *result)
 static BOOL cmd_sample(CONST_STRPTR cmd, char *buf, DOUBLE *local,
                        DOUBLE *remote)
 {
+    DOUBLE l = 0.0, r;
+
     if (!run_reader(cmd))
         return FALSE;
     if (!read_output(buf, BUF_SIZE))
         return FALSE;
-    return (BOOL)(parse_reg(buf, "reg00:", local) &&
-                  parse_reg(buf, "reg01:", remote));
+    if (!parse_reg(buf, "reg01:", &r))
+        return FALSE;
+    if (!cpu_only && !parse_reg(buf, "reg00:", &l))
+        return FALSE;
+    *remote = r;
+    if (!cpu_only)
+        *local = l;
+    return TRUE;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -532,11 +555,19 @@ static BOOL sample(CONST_STRPTR cmd, char *buf, DOUBLE *local, DOUBLE *remote)
         ok = native_sample(local, remote);
     else
         ok = cmd_sample(cmd, buf, local, remote);
+    /*
+     * The range check (temp_ok) has already been done on the raw value, so
+     * an open diode is still caught; the correction is applied afterwards.
+     */
+    if (ok)
+        *remote += cpu_offset;
     if (verbose && time_req) {
         t1 = time_ms();
         if (use_native)
             Printf("maxtempd: sample took %ld ms (%ld register reads)\n",
-                   (LONG)(t1 - t0), reads_per_sample);
+                   (LONG)(t1 - t0),
+                   cpu_only ? reads_per_sample / 2 + (reads_per_sample & 1)
+                            : reads_per_sample);
         else
             Printf("maxtempd: sample took %ld ms\n", (LONG)(t1 - t0));
     }
@@ -555,13 +586,67 @@ static BOOL sleep_breakable(LONG seconds)
     return (BOOL)!(SetSignal(0, 0) & SIGBREAKF_CTRL_C);
 }
 
+/*
+ * Printf has no %f: hundredths of a degree, rounded, with the sign kept
+ * separately so values between -1 and 0 print correctly.
+ */
+static LONG centi(DOUBLE v)
+{
+    return (LONG)(v < 0.0 ? v * 100.0 - 0.5 : v * 100.0 + 0.5);
+}
+
+static CONST_STRPTR centi_sign(LONG c)
+{
+    return c < 0 ? "-" : "";
+}
+
 static void print_temps(DOUBLE local, DOUBLE remote)
 {
-    /* Printf has no %f: print in hundredths of a degree. */
-    LONG l = (LONG)(local * 100.0 + 0.5);
-    LONG r = (LONG)(remote * 100.0 + 0.5);
-    Printf("local %ld.%02ld C  remote %ld.%02ld C\n",
-           l / 100, l % 100, r / 100, r % 100);
+    LONG l = centi(local), r = centi(remote);
+    LONG ra = r < 0 ? -r : r;
+
+    if (cpu_only)
+        Printf("remote %s%ld.%02ld C\n",
+               (IPTR)centi_sign(r), ra / 100, ra % 100);
+    else
+        Printf("local %ld.%02ld C  remote %s%ld.%02ld C\n",
+               l / 100, l % 100, (IPTR)centi_sign(r), ra / 100, ra % 100);
+}
+
+/*
+ * Parse "1.5", "-2", "+0.75", "-1,25" (decimal point or comma, at most two
+ * decimals) without floating-point library calls. FALSE if malformed or
+ * outside -CPU_OFFSET_MAX .. +CPU_OFFSET_MAX.
+ */
+static BOOL parse_offset(CONST_STRPTR s, DOUBLE *result)
+{
+    LONG whole = 0, frac = 0, fdigits = 0, digits = 0;
+    BOOL neg = FALSE;
+    DOUBLE v;
+
+    if (*s == '+' || *s == '-')
+        neg = (BOOL)(*s++ == '-');
+    for (; *s >= '0' && *s <= '9'; s++, digits++) {
+        if (digits >= 3)
+            return FALSE;
+        whole = whole * 10 + (*s - '0');
+    }
+    if (*s == '.' || *s == ',') {
+        for (s++; *s >= '0' && *s <= '9'; s++, fdigits++) {
+            if (fdigits >= 2)
+                return FALSE;
+            frac = frac * 10 + (*s - '0');
+        }
+        if (fdigits == 1)
+            frac *= 10;
+    }
+    if (*s != '\0' || (digits == 0 && fdigits == 0))
+        return FALSE;
+    v = (DOUBLE)whole + (DOUBLE)frac / 100.0;
+    if (v > CPU_OFFSET_MAX)
+        return FALSE;
+    *result = neg ? -v : v;
+    return TRUE;
 }
 
 /* ASCII case-insensitive compare, avoids needing utility.library. */
@@ -587,8 +672,9 @@ static LONG parse_reader(CONST_STRPTR s)
 
 int main(void)
 {
-    enum { ARG_READER, ARG_CMD, ARG_INTERVAL, ARG_READS, ARG_VERBOSE, ARG_COUNT };
-    IPTR args[ARG_COUNT] = { 0, 0, 0, 0, 0 };
+    enum { ARG_READER, ARG_CMD, ARG_INTERVAL, ARG_READS, ARG_CPUONLY,
+           ARG_CPUOFFSET, ARG_VERBOSE, ARG_COUNT };
+    IPTR args[ARG_COUNT] = { 0, 0, 0, 0, 0, 0, 0 };
     struct RDArgs *rda;
     CONST_STRPTR cmd = NULL;
     LONG interval = DEFAULT_INTERVAL;
@@ -599,8 +685,8 @@ int main(void)
     int ret = RETURN_FAIL;
     LONG attempt;
 
-
-    rda = ReadArgs("READER/K,CMD/K,INTERVAL/K/N,READS/K/N,VERBOSE/S", (LONG *)args, NULL);
+    rda = ReadArgs("READER/K,CMD/K,INTERVAL/K/N,READS/K/N,CPUONLY/S,"
+                   "CPUOFFSET/K,VERBOSE/S", (LONG *)args, NULL);
     if (rda == NULL) {
         PrintFault(IoErr(), "maxtempd");
         return RETURN_FAIL;
@@ -625,6 +711,14 @@ int main(void)
             FreeArgs(rda);
             return RETURN_FAIL;
         }
+    }
+    cpu_only = (BOOL)(args[ARG_CPUONLY] != 0);
+    if (args[ARG_CPUOFFSET] &&
+        !parse_offset((CONST_STRPTR)args[ARG_CPUOFFSET], &cpu_offset)) {
+        Printf("maxtempd: CPUOFFSET must be between -5.0 and +5.0 "
+               "(e.g. CPUOFFSET=-1.5)\n");
+        FreeArgs(rda);
+        return RETURN_FAIL;
     }
     verbose = (BOOL)(args[ARG_VERBOSE] != 0);
     if (verbose && !time_open())
@@ -679,21 +773,28 @@ int main(void)
 
     /* remote = MPC7447A on-die diode, local = "CPU bottom site" (board) */
     s_remote = add_temp_sensor(SensorPlacement_Processor, interval, &remote);
-    s_local  = add_temp_sensor(SensorPlacement_Mainboard, interval, &local);
-    if (s_remote == NULL || s_local == NULL) {
+    if (!cpu_only)
+        s_local = add_temp_sensor(SensorPlacement_Mainboard, interval, &local);
+    if (s_remote == NULL || (!cpu_only && s_local == NULL)) {
         Printf("maxtempd: AddSensor failed\n");
         goto out;
     }
 
     /* version + 6 skips "$VER: " */
-    Printf("%s: running (%s), interval %ld s, Ctrl-C to quit\n",
+    Printf("%s: running (%s%s), interval %ld s, Ctrl-C to quit\n",
            (IPTR)(version + 6), (IPTR)(use_native ? "native" : "cmd"),
-           interval);
+           (IPTR)(cpu_only ? ", CPU only" : ""), interval);
+    if (cpu_offset != 0.0) {
+        LONG o = centi(cpu_offset), oa = o < 0 ? -o : o;
+        Printf("maxtempd: CPU offset %s%ld.%02ld C\n",
+               (IPTR)(o < 0 ? "-" : "+"), oa / 100, oa % 100);
+    }
 
     while (sleep_breakable(interval)) {
         if (sample(cmd, buf, &local, &remote)) {
             set_temp(s_remote, &remote);
-            set_temp(s_local, &local);
+            if (s_local)
+                set_temp(s_local, &local);
             if (verbose)
                 print_temps(local, remote);
         } else if (verbose) {

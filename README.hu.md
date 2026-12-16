@@ -69,8 +69,9 @@ Ez ennél a gépnél normális. A valószínű okok:
   távoli dióda mért értéke függ a dióda idealitási tényezőjétől és soros
   ellenállásától. A MAX6642 egy tipikus értékkel számol; ha a CPU diódája
   ettől eltér, a mért érték néhány fokkal eltolódik. Nem ismert, hogy az
-  Apple a Mac OS X-ben korrigálta-e ezt. A maxtempd a nyers értékeket
-  mutatja, korrekció nélkül.
+  Apple a Mac OS X-ben korrigálta-e ezt. A maxtempd alapból a nyers
+  értékeket mutatja; ha tudod, hogy a CPU-d többet vagy kevesebbet mér, a
+  `CPUOFFSET=` korrigálja a Processor értékét (lásd Használat).
 
 Ezek magyarázatok, nem az alaplapon végzett mérések: a chip pontos helyét és
 az esetleges eltolás nagyságát nem ellenőriztük. Egy másik Mac mini G4-en
@@ -93,6 +94,10 @@ Az alapbeállítással (`INTERVAL=30 READS=4`) ez kb. 0,3% átlagos terhelés.
 A rövid ablakkal átlagoló CPU-kijelzőn 30 másodpercenként egy rövid
 tüskeként látszik.
 
+`CPUONLY` esetén a Mainboard csatornát egyáltalán nem olvassa, így egy
+mintához feleannyi regiszter kell (az alapértelmezett `READS=4`-nél 4 helyett
+2, kb. 41 ms).
+
 ## Követelmények
 
 - Mac mini G4 (PowerMac10,1 / 10,2), MorphOS 3.x, `pmu.resource` 50.x
@@ -112,12 +117,14 @@ vagy
 ## Használat
 
     maxtempd [READER=AUTO|NATIVE|CMD] [CMD=<parancs>] [INTERVAL=<másodperc>]
-             [READS=2|4|7] [VERBOSE]
+             [READS=2|4|7] [CPUONLY] [CPUOFFSET=<fok>] [VERBOSE]
 
 | Kapcsoló | Alapérték | Jelentés |
 |---|---|---|
 | `INTERVAL` | 30 | ennyi másodpercenként olvassa a hardvert (legalább 5) |
 | `READS` | 4 | regiszterek száma mintánként, lásd a fenti táblázatot |
+| `CPUONLY` | ki | csak a Processor (remote) szenzort hozza létre; a Mainboard (local) szenzor nem jön létre, és a regisztereit sem olvassa |
+| `CPUOFFSET` | 0 | a Processor értékéhez adott korrekció, -5,0 és +5,0 °C között, legfeljebb két tizedesjeggyel, tizedespont vagy -vessző is jó (pl. `CPUOFFSET=-1.5`); a Mainboard értéket soha nem módosítja |
 | `READER` | AUTO | `NATIVE` = pmu.resource, `CMD` = külső parancs, `AUTO` = NATIVE, vagy CMD, ha a NATIVE nem elérhető és meg van adva `CMD=` |
 | `CMD` | nincs | opcionális külső olvasó; a kimenetében `reg00: ... [0xhhhh]` (local) és `reg01: ... [0xhhhh]` (remote) sor kell, nyers érték / 256 = °C |
 | `VERBOSE` | ki | kiírja az értékeket és hogy mennyi ideig tartott a minta |
@@ -126,6 +133,17 @@ A `Version maxtempd` parancs kiírja a telepített verziót, és a daemon
 indításkor is kiírja.
 
 Ctrl-C (vagy `Break`) leállítja a daemont és eltávolítja a szenzorokat.
+
+Példa, csak CPU-szenzor, 2 °C-kal kevesebbet mutatva:
+
+    Run >NIL: C:maxtempd CPUONLY CPUOFFSET=-2
+
+A helyes eltolást szoftverből nem lehet megmérni. Ha van mihez, hasonlítsd
+össze egy ismert értékkel (pl. ugyanezen a gépen a Mac OS X alatti
+CPU-értékkel, vagy a hideg indítás utáni üresjárati értékkel, amikor a CPU
+és az alaplap még közel szobahőmérsékletű). A MAX6642 a távoli csatornán
+±1 °C pontosságú; ennél nagyobb eltérés a diódából jön, nem a chipből. A
+±5 °C-os határ lefedi a reális dióda-eltérést, és kiszűri az elgépelést.
 
 ## Telepítés
 
